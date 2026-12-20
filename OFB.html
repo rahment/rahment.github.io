@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overhead flight board</title>
+<meta name="claude:search" content="A personal flight-tracking board that shows the aircraft flying near a chosen location, styled like an airport departure board. It shows the closest plane with its route, altitude and speed, a small radar view of nearby traffic, and a list of every plane in range. Similar to a FlightWall or a home ADS-B flight tracker display.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e9ecef,#0b0d10);--board:#111418;--flap:#1c2127;--line:#2a3038;--txt:#f2f4f5;--dim:#8d97a2;--ink:light-dark(#111418,#f2f4f5);--acc:#ffd23f;--sky:#4fc3f7;--ok:#5ee08a;--warn:#ff6b5b}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Inter Tight",system-ui,sans-serif;overflow-x:clip}
+.mono{font-family:"JetBrains Mono",ui-monospace,monospace}
+main{max-width:1240px;margin:0 auto;padding:16px}
+button,input,select{font:inherit;font-size:16px}
+button{min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--flap);color:var(--txt);cursor:pointer}
+button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+
+<style>
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:end;justify-content:space-between;margin-bottom:14px}
+h1{font-size:clamp(32px,6vw,48px);line-height:1.05;margin:0;font-weight:700}
+.sub{color:var(--dim);margin:4px 0 0}
+.status{display:flex;gap:8px;align-items:center;font-size:14px;background:var(--board);color:var(--txt);padding:8px 14px;border-radius:999px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--dim)}
+.live .dot{background:var(--ok);animation:p 2s infinite}.demo .dot{background:var(--acc)}
+@keyframes p{50%{opacity:.35}}
+.note{font-size:13px;color:var(--dim);margin:0 0 12px}
+</style>
+<header>
+  <div>
+    <h1 id="title">Overhead</h1>
+    <p class="sub" id="where">Planes near you, updated live</p>
+  </div>
+  <div class="status" id="status"><span class="dot"></span><span id="statusTxt">Connecting…</span></div>
+</header>
+<p class="note" id="demoNote" hidden>Demo traffic: this preview can't reach live flight feeds, so these planes are simulated. Open the page as a file in a normal browser to see real aircraft.</p>
+
+<style>
+.top{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:14px}
+@media(max-width:760px){.top{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--board);color:var(--txt);border-radius:16px;padding:18px}
+.lbl{font-size:13px;color:var(--dim);margin:0 0 6px}
+.cs{font-size:clamp(34px,7vw,56px);font-weight:700;color:var(--acc);line-height:1;letter-spacing:.02em}
+.airline{color:var(--dim);margin-top:6px}
+.route{display:flex;align-items:center;gap:14px;margin:18px 0;flex-wrap:wrap}
+.apt b{display:block;font-size:clamp(30px,6vw,44px);line-height:1}
+.apt span{color:var(--dim);font-size:14px}
+.arrow{font-size:28px;color:var(--sky)}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+@media(max-width:480px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.stat{background:var(--flap);border-radius:10px;padding:10px}
+.stat b{display:block;font-size:22px}
+.stat span{font-size:13px;color:var(--dim)}
+.empty{color:var(--dim);padding:40px 0;text-align:center}
+#radar{width:100%;aspect-ratio:1;display:block}
+.rfoot{display:flex;justify-content:space-between;font-size:13px;color:var(--dim);margin-top:8px}
+</style>
+<section class="top">
+  <div class="panel" id="hero"><p class="empty">Looking for aircraft…</p></div>
+  <div class="panel">
+    <p class="lbl">Around you</p>
+    <svg id="radar" role="img" aria-label="Radar view of nearby aircraft"></svg>
+    <div class="rfoot"><span id="rCount"></span><span id="rRange"></span></div>
+  </div>
+</section>
+
+<style>
+.board{margin-top:14px;padding:0;overflow:hidden}
+.bhead,.row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6em 5.5em 5em;gap:10px;align-items:center;padding:10px 16px}
+.bhead{font-size:13px;color:var(--dim);border-bottom:1px solid var(--line)}
+.row{border-bottom:1px solid var(--line);font-size:15px}
+.row:last-child{border-bottom:0}
+.row .c{color:var(--acc);font-weight:700}
+.row .r{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .r small{color:var(--dim);margin-left:6px}
+.row .n{text-align:right}
+.row.sel{background:var(--flap)}
+@media(max-width:600px){.bhead,.row{grid-template-columns:6.5em minmax(0,1fr) 4.6em;font-size:14px}.hm{display:none}}
+</style>
+<section class="panel board">
+  <div class="bhead"><span>Flight</span><span>Route</span><span class="n">Altitude</span><span class="n hm">Speed</span><span class="n hm">Distance</span></div>
+  <div id="list"></div>
+</section>
+
+<style>
+details{margin-top:14px;background:var(--board);color:var(--txt);border-radius:16px;padding:6px 18px}
+summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;padding:8px 0 14px}
+label{display:grid;gap:4px;font-size:13px;color:var(--dim)}
+input,select{min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--flap);color:var(--txt);padding:0 10px;width:100%}
+.btns{display:flex;flex-wrap:wrap;gap:8px;padding-bottom:14px}
+.primary{background:var(--acc);color:#111;border-color:var(--acc);font-weight:700}
+#msg{font-size:13px;color:var(--dim);padding-bottom:12px}
+footer{font-size:13px;color:var(--dim);margin:16px 0 8px}
+</style>
+<details id="settings">
+  <summary>Settings</summary>
+  <div class="grid">
+    <label>Place name<input id="sName" type="text" autocomplete="off"></label>
+    <label>Latitude<input id="sLat" type="number" step="0.0001" inputmode="decimal"></label>
+    <label>Longitude<input id="sLon" type="number" step="0.0001" inputmode="decimal"></label>
+    <label>Range (km)<input id="sRad" type="number" min="5" max="250" step="5"></label>
+    <label>Ignore planes below (ft)<input id="sMin" type="number" min="0" step="500"></label>
+    <label>Refresh every<select id="sRef"><option value="10">10 seconds</option><option value="20">20 seconds</option><option value="30">30 seconds</option><option value="60">1 minute</option></select></label>
+  </div>
+  <div class="btns">
+    <button class="primary" id="apply" type="button">Save and refresh</button>
+    <button id="geo" type="button">Use my location</button>
+  </div>
+  <div id="msg"></div>
+</details>
+<footer>Live positions from adsb.lol (fallback: OpenSky Network). Routes from adsbdb. Coverage depends on volunteer receivers near you.</footer>
+</main>
+
+<script>
+{
+const $=i=>document.getElementById(i);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const DEF={name:'Spanish Town',lat:18.0096,lon:-76.9574,rad:80,min:0,ref:20};
+let cfg={...DEF};
+try{Object.assign(cfg,JSON.parse(localStorage.getItem('ohb-cfg')||'{}'))}catch(e){}
+let planes=[],mode='',timer=null,demo=null,selHex=null;
+const routes=new Map();
+
+function fill(){$('sName').value=cfg.name;$('sLat').value=cfg.lat;$('sLon').value=cfg.lon;$('sRad').value=cfg.rad;$('sMin').value=cfg.min;$('sRef').value=String(cfg.ref)}
+function hdr(){$('title').textContent='Over '+(cfg.name||'you');$('where').textContent=`Every plane within ${cfg.rad} km, refreshed every ${cfg.ref} s`}
+
+const R=6371,rad=d=>d*Math.PI/180,deg=r=>r*180/Math.PI;
+function dist(a,b,c,d){const x=Math.sin(rad(c-a)/2)**2+Math.cos(rad(a))*Math.cos(rad(c))*Math.sin(rad(d-b)/2)**2;return 2*R*Math.asin(Math.sqrt(x))}
+function brg(a,b,c,d){const y=Math.sin(rad(d-b))*Math.cos(rad(c)),x=Math.cos(rad(a))*Math.sin(rad(c))-Math.sin(rad(a))*Math.cos(rad(c))*Math.cos(rad(d-b));return (deg(Math.atan2(y,x))+360)%360}
+
+async function getJSON(u,ms=8000){const c=new AbortController(),t=setTimeout(()=>c.abort(),ms);try{const r=await fetch(u,{signal:c.signal});if(!r.ok)throw new Error(r.status);return await r.json()}finally{clearTimeout(t)}}
+
+async function fromAdsbLol(){
+  const nm=Math.min(250,Math.round(cfg.rad/1.852));
+  const j=await getJSON(`https://api.adsb.lol/v2/point/${cfg.lat}/${cfg.lon}/${nm}`);
+  return (j.ac||[]).filter(a=>a.lat!=null).map(a=>({hex:a.hex,cs:(a.flight||'').trim(),lat:a.lat,lon:a.lon,alt:a.alt_baro==='ground'?0:(a.alt_baro||a.alt_geom||0),gs:a.gs||0,trk:a.track??a.true_heading??0,type:a.t||'',reg:a.r||''}));
+}
+async function fromOpenSky(){
+  const d=cfg.rad/111,dl=d/Math.cos(rad(cfg.lat));
+  const j=await getJSON(`https://opensky-network.org/api/states/all?lamin=${cfg.lat-d}&lomin=${cfg.lon-dl}&lamax=${cfg.lat+d}&lomax=${cfg.lon+dl}`);
+  return (j.states||[]).filter(s=>s[6]!=null).map(s=>({hex:s[0],cs:(s[1]||'').trim(),lat:s[6],lon:s[5],alt:s[8]?0:Math.round((s[7]||0)*3.281),gs:Math.round((s[9]||0)*1.944),trk:s[10]||0,type:'',reg:''}));
+}
+
+async function routeFor(cs){
+  if(!cs||routes.has(cs))return;
+  routes.set(cs,null);
+  try{const j=await getJSON('https://api.adsbdb.com/v0/callsign/'+encodeURIComponent(cs),6000);const f=j?.response?.flightroute;
+    if(f)routes.set(cs,{from:f.origin?.iata_code||f.origin?.icao_code,fromCity:f.origin?.municipality,to:f.destination?.iata_code||f.destination?.icao_code,toCity:f.destination?.municipality,airline:f.airline?.name,num:f.callsign_iata})}catch(e){}
+}
+
+// Demo traffic, used only when live feeds are unreachable
+const DEMO=[['AAL1813','American Airlines','MIA','Miami','KIN','Kingston','B738'],['JBU657','JetBlue','JFK','New York','KIN','Kingston','A320'],['CMP290','Copa Airlines','PTY','Panama City','KIN','Kingston','B38M'],['BWA414','Caribbean Airlines','KIN','Kingston','POS','Port of Spain','B38M'],['WJA2650','WestJet','YYZ','Toronto','MBJ','Montego Bay','B737'],['DAL1987','Delta','ATL','Atlanta','MBJ','Montego Bay','A321'],['BAW2263','British Airways','LGW','London','KIN','Kingston','B772'],['SWA1462','Southwest','FLL','Fort Lauderdale','MBJ','Montego Bay','B737']];
+function makeDemo(){
+  return DEMO.map((d,i)=>{const b=i*45+10,r=cfg.rad*(.15+.75*((i*37)%100)/100);
+    const lat=cfg.lat+r/111*Math.cos(rad(b)),lon=cfg.lon+r/111*Math.sin(rad(b))/Math.cos(rad(cfg.lat));
+    routes.set(d[0],{from:d[2],fromCity:d[3],to:d[4],toCity:d[5],airline:d[1],num:d[0]});
+    return {hex:'demo'+i,cs:d[0],lat,lon,alt:3000+((i*7919)%33000),gs:220+((i*53)%260),trk:(b+150+i*20)%360,type:d[6],reg:''}});
+}
+function stepDemo(sec){
+  demo.forEach(p=>{const km=p.gs*1.852*sec/3600;p.lat+=km/111*Math.cos(rad(p.trk));p.lon+=km/111*Math.sin(rad(p.trk))/Math.cos(rad(p.lat));
+    if(dist(cfg.lat,cfg.lon,p.lat,p.lon)>cfg.rad){p.trk=(brg(p.lat,p.lon,cfg.lat,cfg.lon)+(Math.random()*60-30)+360)%360}});
+}
+
+async function tick(){
+  let got=null,src='';
+  if(mode!=='demo'){
+    try{got=await fromAdsbLol();src='adsb.lol'}catch(e){try{got=await fromOpenSky();src='OpenSky'}catch(e2){}}
+  }
+  if(got){mode='live';setStatus('live',`Live · ${src}`);$('demoNote').hidden=true}
+  else{if(!demo)demo=makeDemo();else stepDemo(4);got=demo;mode='demo';setStatus('demo','Demo traffic');$('demoNote').hidden=false}
+  planes=got.filter(p=>p.alt>=cfg.min).map(p=>({...p,d:dist(cfg.lat,cfg.lon,p.lat,p.lon),b:brg(cfg.lat,cfg.lon,p.lat,p.lon)})).filter(p=>p.d<=cfg.rad).sort((a,b)=>a.d-b.d);
+  render();
+  if(mode==='live'){await Promise.all(planes.slice(0,10).map(p=>routeFor(p.cs)));render()}
+  clearTimeout(timer);timer=setTimeout(tick,mode==='demo'?4000:cfg.ref*1000);
+}
+function setStatus(c,t){$('status').className='status '+c;$('statusTxt').textContent=t}
+
+const ft=a=>a<=0?'Ground':a.toLocaleString()+' ft';
+function rt(p){return routes.get(p.cs)||null}
+function render(){
+  const sel=planes.find(p=>p.hex===selHex)||planes[0];
+  const h=$('hero');
+  if(!sel){h.innerHTML=`<p class="empty">No aircraft in range right now. Try a bigger range in Settings.</p>`}
+  else{const r=rt(sel);
+    h.innerHTML=`<p class="lbl">${sel===planes[0]?'Closest to you':'Selected'}</p>
+    <div class="cs mono">${esc(r?.num||sel.cs||sel.hex.toUpperCase())}</div>
+    <div class="airline">${esc(r?.airline||'Airline unknown')}${sel.type?' · '+esc(sel.type):''}${sel.reg?' · '+esc(sel.reg):''}</div>
+    <div class="route">${r?`<div class="apt"><b class="mono">${esc(r.from)}</b><span>${esc(r.fromCity)}</span></div><div class="arrow">→</div><div class="apt"><b class="mono">${esc(r.to)}</b><span>${esc(r.toCity)}</span></div>`:'<span class="airline">Route not found for this callsign</span>'}</div>
+    <div class="stats">
+      <div class="stat"><b class="mono">${esc(ft(sel.alt))}</b><span>Altitude</span></div>
+      <div class="stat"><b class="mono">${Math.round(sel.gs)} kt</b><span>Speed (${Math.round(sel.gs*1.852)} km/h)</span></div>
+      <div class="stat"><b class="mono">${sel.d.toFixed(1)} km</b><span>Away</span></div>
+      <div class="stat"><b class="mono">${Math.round(sel.trk)}°</b><span>Heading</span></div>
+    </div>`}
+  $('list').innerHTML=planes.length?planes.map(p=>{const r=rt(p);return `<div class="row${p===sel?' sel':''}" data-h="${esc(p.hex)}" role="button" tabindex="0">
+    <span class="c mono">${esc(r?.num||p.cs||p.hex.toUpperCase())}</span>
+    <span class="r">${r?`${esc(r.from)} → ${esc(r.to)}<small>${esc(r.airline||'')}</small>`:`<small>${esc(p.type||'Unknown route')}</small>`}</span>
+    <span class="n mono">${esc(ft(p.alt))}</span><span class="n hm mono">${Math.round(p.gs)} kt</span><span class="n hm mono">${p.d.toFixed(0)} km</span></div>`}).join(''):'<p class="empty">Nothing on the board yet.</p>';
+  $('rCount').textContent=planes.length+' aircraft';$('rRange').textContent=cfg.rad+' km ring';
+  draw();
+}
+
+const svg=$('radar');
+function draw(){
+  const w=svg.clientWidth||300,c=w/2,s=(c-14)/cfg.rad;
+  const sel=planes.find(p=>p.hex===selHex)||planes[0];
+  let g=`<rect width="${w}" height="${w}" fill="none"/>`;
+  [1,.66,.33].forEach(f=>g+=`<circle cx="${c}" cy="${c}" r="${(c-14)*f}" fill="none" stroke="#2a3038"/>`);
+  g+=`<line x1="${c}" y1="8" x2="${c}" y2="${w-8}" stroke="#2a3038"/><line x1="8" y1="${c}" x2="${w-8}" y2="${c}" stroke="#2a3038"/>`;
+  g+=`<text x="${c}" y="12" fill="#8d97a2" font-size="11" text-anchor="middle">N</text>`;
+  planes.forEach(p=>{const x=c+Math.sin(rad(p.b))*p.d*s,y=c-Math.cos(rad(p.b))*p.d*s,on=p===sel;
+    g+=`<g transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${Math.round(p.trk)})"><path d="M0-8 L5 6 L0 3 L-5 6Z" fill="${on?'#ffd23f':'#4fc3f7'}"/></g>`;
+    if(on)g+=`<text x="${(x+9).toFixed(1)}" y="${(y+4).toFixed(1)}" fill="#ffd23f" font-size="12" font-family="JetBrains Mono,monospace">${esc(p.cs||'')}</text>`});
+  g+=`<circle cx="${c}" cy="${c}" r="5" fill="#5ee08a"/>`;
+  svg.setAttribute('viewBox',`0 0 ${w} ${w}`);svg.innerHTML=g;
+}
+const ro=new ResizeObserver(draw);ro.observe(svg);
+
+$('list').addEventListener('click',e=>{const r=e.target.closest('.row');if(r){selHex=r.dataset.h;render()}});
+$('list').addEventListener('keydown',e=>{if(e.key==='Enter'){const r=e.target.closest('.row');if(r){selHex=r.dataset.h;render()}}});
+$('apply').addEventListener('click',()=>{
+  const n={name:$('sName').value.trim()||'you',lat:parseFloat($('sLat').value),lon:parseFloat($('sLon').value),rad:Math.min(250,Math.max(5,parseFloat($('sRad').value)||80)),min:Math.max(0,parseFloat($('sMin').value)||0),ref:parseInt($('sRef').value,10)||20};
+  if(!isFinite(n.lat)||!isFinite(n.lon)||Math.abs(n.lat)>90||Math.abs(n.lon)>180){$('msg').textContent='Check the latitude and longitude.';return}
+  cfg=n;try{localStorage.setItem('ohb-cfg',JSON.stringify(cfg))}catch(e){}
+  demo=null;mode='';selHex=null;hdr();$('msg').textContent='Saved.';tick();
+});
+$('geo').addEventListener('click',()=>{
+  if(!navigator.geolocation){$('msg').textContent='Location isn\'t available here. Type your coordinates instead.';return}
+  $('msg').textContent='Finding you…';
+  navigator.geolocation.getCurrentPosition(p=>{$('sLat').value=p.coords.latitude.toFixed(4);$('sLon').value=p.coords.longitude.toFixed(4);$('sName').value='you';$('msg').textContent='Got it. Tap Save and refresh.'},()=>{$('msg').textContent='Location was blocked here. Type your coordinates instead.'},{timeout:10000});
+});
+
+fill();hdr();tick();
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>
