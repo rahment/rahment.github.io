@@ -29,7 +29,7 @@ h1{font-size:clamp(32px,6vw,48px);line-height:1.05;margin:0;font-weight:700}
 .sub{color:var(--dim);margin:4px 0 0}
 .status{display:flex;gap:8px;align-items:center;font-size:14px;background:var(--board);color:var(--txt);padding:8px 14px;border-radius:999px}
 .dot{width:10px;height:10px;border-radius:50%;background:var(--dim)}
-.live .dot{background:var(--ok);animation:p 2s infinite}.demo .dot{background:var(--acc)}
+.live .dot{background:var(--ok);animation:p 2s infinite}.demo .dot{background:var(--acc)}.err .dot{background:var(--warn)}
 @keyframes p{50%{opacity:.35}}
 .note{font-size:13px;color:var(--dim);margin:0 0 12px}
 </style>
@@ -40,7 +40,7 @@ h1{font-size:clamp(32px,6vw,48px);line-height:1.05;margin:0;font-weight:700}
   </div>
   <div class="status" id="status"><span class="dot"></span><span id="statusTxt">Connecting…</span></div>
 </header>
-<p class="note" id="demoNote" hidden>Demo traffic: this preview can't reach live flight feeds, so these planes are simulated. Open the page as a file in a normal browser to see real aircraft.</p>
+<p class="note" id="demoNote" hidden></p>
 
 <style>
 .top{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:14px}
@@ -108,6 +108,7 @@ footer{font-size:13px;color:var(--dim);margin:16px 0 8px}
     <label>Longitude<input id="sLon" type="number" step="0.0001" inputmode="decimal"></label>
     <label>Range (km)<input id="sRad" type="number" min="5" max="250" step="5"></label>
     <label>Ignore planes below (ft)<input id="sMin" type="number" min="0" step="500"></label>
+    <label>Data proxy address<input id="sPx" type="url" autocomplete="off" placeholder="https://….workers.dev"></label>
     <label>Refresh every<select id="sRef"><option value="10">10 seconds</option><option value="20">20 seconds</option><option value="30">30 seconds</option><option value="60">1 minute</option></select></label>
   </div>
   <div class="btns">
@@ -116,37 +117,44 @@ footer{font-size:13px;color:var(--dim);margin:16px 0 8px}
   </div>
   <div id="msg"></div>
 </details>
-<footer>Live positions from adsb.lol (fallback: OpenSky Network). Routes from adsbdb. Coverage depends on volunteer receivers near you.</footer>
+<footer>Live positions from adsb.lol (ODbL), fetched through your own Cloudflare Worker. Routes from adsbdb are crowdsourced and may be out of date. Coverage depends on volunteer receivers near you.</footer>
 </main>
 
 <script>
 {
 const $=i=>document.getElementById(i);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const DEF={name:'Spanish Town',lat:18.0096,lon:-76.9574,rad:80,min:0,ref:20};
+// Paste your Cloudflare Worker address here, e.g. 'https://flightboard.yourname.workers.dev'
+const PROXY='https://flightboard.rahment.workers.dev/';
+const DEF={name:'Spanish Town',lat:18.0096,lon:-76.9574,rad:150,min:0,ref:20,proxy:''};
 let cfg={...DEF};
 try{Object.assign(cfg,JSON.parse(localStorage.getItem('ohb-cfg')||'{}'))}catch(e){}
-let planes=[],mode='',timer=null,demo=null,selHex=null;
+let planes=[],mode='',timer=null,demo=null,selHex=null,lastGood=null,lastLive=0,lastErr='';
+const tm=t=>new Date(t).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});
 const routes=new Map();
 
-function fill(){$('sName').value=cfg.name;$('sLat').value=cfg.lat;$('sLon').value=cfg.lon;$('sRad').value=cfg.rad;$('sMin').value=cfg.min;$('sRef').value=String(cfg.ref)}
+function fill(){$('sName').value=cfg.name;$('sLat').value=cfg.lat;$('sLon').value=cfg.lon;$('sRad').value=cfg.rad;$('sMin').value=cfg.min;$('sRef').value=String(cfg.ref);$('sPx').value=cfg.proxy||''}
 function hdr(){$('title').textContent='Over '+(cfg.name||'you');$('where').textContent=`Every plane within ${cfg.rad} km, refreshed every ${cfg.ref} s`}
 
 const R=6371,rad=d=>d*Math.PI/180,deg=r=>r*180/Math.PI;
 function dist(a,b,c,d){const x=Math.sin(rad(c-a)/2)**2+Math.cos(rad(a))*Math.cos(rad(c))*Math.sin(rad(d-b)/2)**2;return 2*R*Math.asin(Math.sqrt(x))}
 function brg(a,b,c,d){const y=Math.sin(rad(d-b))*Math.cos(rad(c)),x=Math.cos(rad(a))*Math.sin(rad(c))-Math.sin(rad(a))*Math.cos(rad(c))*Math.cos(rad(d-b));return (deg(Math.atan2(y,x))+360)%360}
 
-async function getJSON(u,ms=8000){const c=new AbortController(),t=setTimeout(()=>c.abort(),ms);try{const r=await fetch(u,{signal:c.signal});if(!r.ok)throw new Error(r.status);return await r.json()}finally{clearTimeout(t)}}
-
-async function fromAdsbLol(){
-  const nm=Math.min(250,Math.round(cfg.rad/1.852));
-  const j=await getJSON(`https://api.adsb.lol/v2/point/${cfg.lat}/${cfg.lon}/${nm}`);
-  return (j.ac||[]).filter(a=>a.lat!=null).map(a=>({hex:a.hex,cs:(a.flight||'').trim(),lat:a.lat,lon:a.lon,alt:a.alt_baro==='ground'?0:(a.alt_baro||a.alt_geom||0),gs:a.gs||0,trk:a.track??a.true_heading??0,type:a.t||'',reg:a.r||''}));
+async function getJSON(u,ms=8000){const c=new AbortController(),t=setTimeout(()=>c.abort(),ms);try{const r=await fetch(u,{signal:c.signal});
+  if(!r.ok){const e=new Error('http');e.status=r.status;try{e.detail=(await r.json()).error}catch(x){}throw e}
+  return await r.json()}finally{clearTimeout(t)}}
+function why(e){
+  if(e.name==='AbortError')return 'the data proxy took too long to answer';
+  if(e.status)return `the data proxy returned error ${e.status}${e.detail?' ('+String(e.detail).slice(0,120)+')':''}`;
+  return 'the data proxy could not be reached';
 }
-async function fromOpenSky(){
-  const d=cfg.rad/111,dl=d/Math.cos(rad(cfg.lat));
-  const j=await getJSON(`https://opensky-network.org/api/states/all?lamin=${cfg.lat-d}&lomin=${cfg.lon-dl}&lamax=${cfg.lat+d}&lomax=${cfg.lon+dl}`);
-  return (j.states||[]).filter(s=>s[6]!=null).map(s=>({hex:s[0],cs:(s[1]||'').trim(),lat:s[6],lon:s[5],alt:s[8]?0:Math.round((s[7]||0)*3.281),gs:Math.round((s[9]||0)*1.944),trk:s[10]||0,type:'',reg:''}));
+const proxyUrl=()=>(cfg.proxy||PROXY||'').trim().replace(/\/+$/,'');
+
+// Live positions come only through your Worker: adsb.lol and OpenSky block direct browser requests
+async function fromProxy(px){
+  const nm=Math.min(250,Math.round(cfg.rad/1.852));
+  const j=await getJSON(`${px}/?lat=${cfg.lat}&lon=${cfg.lon}&dist=${nm}`);
+  return (j.ac||[]).filter(a=>a.lat!=null).map(a=>({hex:a.hex,cs:(a.flight||'').trim(),lat:a.lat,lon:a.lon,alt:a.alt_baro==='ground'?0:(a.alt_baro||a.alt_geom||0),gs:a.gs||0,trk:a.track??a.true_heading??0,type:a.t||'',reg:a.r||''}));
 }
 
 async function routeFor(cs){
@@ -170,16 +178,20 @@ function stepDemo(sec){
 }
 
 async function tick(){
-  let got=null,src='';
-  if(mode!=='demo'){
-    try{got=await fromAdsbLol();src='adsb.lol'}catch(e){try{got=await fromOpenSky();src='OpenSky'}catch(e2){}}
-  }
-  if(got){mode='live';setStatus('live',`Live · ${src}`);$('demoNote').hidden=true}
-  else{if(!demo)demo=makeDemo();else stepDemo(4);got=demo;mode='demo';setStatus('demo','Demo traffic');$('demoNote').hidden=false}
+  let got=null;const px=proxyUrl();
+  if(!px)lastErr='no data proxy address is set yet';
+  else if(mode!=='demo'||!lastGood){try{got=await fromProxy(px)}catch(e){lastErr=why(e)}}
+  const note=$('demoNote');
+  if(got){lastGood=got;lastLive=Date.now();lastErr='';mode='live';setStatus('live','Live · updated '+tm(lastLive));note.hidden=true}
+  else if(lastGood){got=lastGood;mode='stale';setStatus('err','Feed down · last live '+tm(lastLive));
+    note.textContent=`Live data stopped: ${lastErr}. Showing the planes from ${tm(lastLive)}, which are no longer moving. Retrying every ${cfg.ref} s.`;note.hidden=false}
+  else{if(!demo)demo=makeDemo();else stepDemo(4);got=demo;mode=px?'retry':'demo';setStatus('demo','Demo traffic');
+    note.textContent=`Simulated planes, not real ones: ${lastErr}.${px?` Retrying every ${cfg.ref} s.`:' Add your Worker address in Settings.'}`;note.hidden=false}
   planes=got.filter(p=>p.alt>=cfg.min).map(p=>({...p,d:dist(cfg.lat,cfg.lon,p.lat,p.lon),b:brg(cfg.lat,cfg.lon,p.lat,p.lon)})).filter(p=>p.d<=cfg.rad).sort((a,b)=>a.d-b.d);
   render();
   if(mode==='live'){await Promise.all(planes.slice(0,10).map(p=>routeFor(p.cs)));render()}
   clearTimeout(timer);timer=setTimeout(tick,mode==='demo'?4000:cfg.ref*1000);
+  if(mode==='retry')mode='';
 }
 function setStatus(c,t){$('status').className='status '+c;$('statusTxt').textContent=t}
 
@@ -227,10 +239,10 @@ const ro=new ResizeObserver(draw);ro.observe(svg);
 $('list').addEventListener('click',e=>{const r=e.target.closest('.row');if(r){selHex=r.dataset.h;render()}});
 $('list').addEventListener('keydown',e=>{if(e.key==='Enter'){const r=e.target.closest('.row');if(r){selHex=r.dataset.h;render()}}});
 $('apply').addEventListener('click',()=>{
-  const n={name:$('sName').value.trim()||'you',lat:parseFloat($('sLat').value),lon:parseFloat($('sLon').value),rad:Math.min(250,Math.max(5,parseFloat($('sRad').value)||80)),min:Math.max(0,parseFloat($('sMin').value)||0),ref:parseInt($('sRef').value,10)||20};
+  const n={name:$('sName').value.trim()||'you',lat:parseFloat($('sLat').value),lon:parseFloat($('sLon').value),rad:Math.min(250,Math.max(5,parseFloat($('sRad').value)||80)),min:Math.max(0,parseFloat($('sMin').value)||0),ref:parseInt($('sRef').value,10)||20,proxy:$('sPx').value.trim()};
   if(!isFinite(n.lat)||!isFinite(n.lon)||Math.abs(n.lat)>90||Math.abs(n.lon)>180){$('msg').textContent='Check the latitude and longitude.';return}
   cfg=n;try{localStorage.setItem('ohb-cfg',JSON.stringify(cfg))}catch(e){}
-  demo=null;mode='';selHex=null;hdr();$('msg').textContent='Saved.';tick();
+  demo=null;mode='';selHex=null;lastGood=null;hdr();$('msg').textContent='Saved.';tick();
 });
 $('geo').addEventListener('click',()=>{
   if(!navigator.geolocation){$('msg').textContent='Location isn\'t available here. Type your coordinates instead.';return}
